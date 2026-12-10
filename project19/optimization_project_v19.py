@@ -1,4 +1,4 @@
-﻿
+
 import math
 from pathlib import Path
 
@@ -373,22 +373,24 @@ def objective_sigma(sigma):
 
 # лабораторна 1 метод Свенна
 
-def swann(oracle, x0, delta, max_iter=100, trace=None, xmin=0.05):
-    """Знаходження інтервалу невизначеності методом Свенна з урахуванням нижньої межі (xmin).
+def swann(oracle, x0, delta, max_iter=100, trace=None, xmin=None):
+    """Знаходження інтервалу невизначеності методом Свенна.
+    xmin — нижня межа аргументу (None — без межі, наприклад для кроку alpha у Пауеллі).
     trace список, куди записуються пробні точки (k, x, f)."""
 
     def log(k, x, f):
         if trace is not None:
             trace.append((k, x, f))
 
-    # Обмежуємо початковий лівий крок знизу межею xmin
-    x_left = max(x0 - delta, xmin)
+    x_left = x0 - delta
+    if xmin is not None:
+        x_left = max(x_left, xmin)
     x_right = x0 + delta
-    
+
     f_left = oracle.value(x_left)
     f0 = oracle.value(x0)
     f_right = oracle.value(x_right)
-    
+
     log(0, x_left, f_left)
     log(0, x0, f0)
     log(0, x_right, f_right)
@@ -406,18 +408,22 @@ def swann(oracle, x0, delta, max_iter=100, trace=None, xmin=0.05):
     else:
         return (x_left, x_right), 0
 
+    # уже стоїмо на межі: мінімум між межею і x0
+    if xmin is not None and direction < 0 and x <= xmin:
+        return (xmin, x_previous), 0
+
     step = delta
 
     for iteration in range(1, max_iter + 1):
         step *= 2.0
         x_next = x + direction * step
-        
-        # Якщо йдемо вліво і впираємося в нижню межу xmin
-        if x_next < xmin:
+
+        # уперлися в нижню межу: мінімум лежить між межею і ПОПЕРЕДНЬОЮ точкою
+        if xmin is not None and x_next < xmin:
             x_next = xmin
             f_next = oracle.value(x_next)
             log(iteration, x_next, f_next)
-            return tuple(sorted((x, x_next))), iteration
+            return (xmin, x_previous), iteration
 
         f_next = oracle.value(x_next)
         log(iteration, x_next, f_next)
@@ -439,6 +445,7 @@ interval, swann_iters = swann(
     oracle_sw,
     X0_1D,
     DELTA0_1D,
+    xmin=0.05,
     trace=swann_trace
 )
 
@@ -784,8 +791,8 @@ def powell(oracle, x0, tol=1e-4, max_cycles=50):
 
 
 # запуск
-sigma_s0 = 1.1556
-sigma_r0 = 0.1602
+sigma_s0 = float(np.clip(2.0 * sigma_g, 0.5, 4.0))                 # θ0 з σ* лаб. 2
+sigma_r0 = float(np.clip(0.15 + 0.1 * SIGMA_NOISE, 0.02, 0.9))
 
 oracle_nm = Oracle2D(objective2)
 theta_nm, f_nm, it_nm, hist_nm = nelder_mead(
@@ -1143,8 +1150,9 @@ oracle_lam = Oracle1D(objective_lambda)
 #початкова точка — λ0
 swann_lam_trace = []
 interval_lam, swann_lam_iters = swann(
-    oracle_lam, LAMBDA0, 0.2, max_iter=40, trace=swann_lam_trace
+    oracle_lam, LAMBDA0, 0.2, max_iter=40, trace=swann_lam_trace, xmin=1e-4
 )
+n_f_swann_lam = oracle_lam.n_f  # звернення саме Свенна, до золотого перерізу
 # обмежимо відрізок розумними межами
 a_lam = max(interval_lam[0], 1e-4)
 b_lam = min(interval_lam[1], 50.0)
@@ -1157,7 +1165,7 @@ lambda_star, it_lam, hist_lam = golden(
 
 lam = float(lambda_star)
 print(f"\nПошук λ*: Свенн [{a_lam:.6f}; {b_lam:.6f}], "
-      f"N_f Свенна={oracle_lam.n_f - it_lam*2}, "
+      f"N_f Свенна={n_f_swann_lam}, "
       f"золотий: λ*={lam:.6f}, ітер={it_lam}")
 
 L_lip = 1.0 + 8.0 * lam
@@ -1588,19 +1596,19 @@ print("=" * 70)
 print("\n--- ЛР1: обов'язкові досліди ---")
 # Дослід 1: замалий Δ0 (у 10 разів менше)
 oracle_s1 = Oracle1D(objective_sigma)
-int_s1, it_s1 = swann(oracle_s1, X0_1D, DELTA0_1D / 10.0)
+int_s1, it_s1 = swann(oracle_s1, X0_1D, DELTA0_1D / 10.0, xmin=0.05)
 print(f"Дослід 1 (Δ0/10={DELTA0_1D/10:.5f}): інтервал [{int_s1[0]:.4f}; {int_s1[1]:.4f}], "
       f"ітер={it_s1}, N_f={oracle_s1.n_f}")
 
 # Дослід 2: завеликий Δ0 (у 10 разів більше)
 oracle_s2 = Oracle1D(objective_sigma)
-int_s2, it_s2 = swann(oracle_s2, X0_1D, DELTA0_1D * 10.0)
+int_s2, it_s2 = swann(oracle_s2, X0_1D, DELTA0_1D * 10.0, xmin=0.05)
 print(f"Дослід 2 (Δ0*10={DELTA0_1D*10:.4f}): інтервал [{int_s2[0]:.4f}; {int_s2[1]:.4f}], "
       f"ітер={it_s2}, N_f={oracle_s2.n_f}")
 
 # Дослід 3: інша початкова точка x0=3.0
 oracle_s3 = Oracle1D(objective_sigma)
-int_s3, it_s3 = swann(oracle_s3, 3.0, DELTA0_1D)
+int_s3, it_s3 = swann(oracle_s3, 3.0, DELTA0_1D, xmin=0.05)
 print(f"Дослід 3 (x0=3.0): інтервал [{int_s3[0]:.4f}; {int_s3[1]:.4f}], "
       f"ітер={it_s3}, N_f={oracle_s3.n_f}")
 
